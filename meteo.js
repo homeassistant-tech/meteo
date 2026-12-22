@@ -7,7 +7,7 @@
  *
  * La position envoyée à Windy et à Open-Meteo est arrondie à 0,01° (environ 1 km).
  */
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 const REFRESH_MS = 30 * 60 * 1000;
 
 const MODELS = [
@@ -16,6 +16,9 @@ const MODELS = [
   { id: 'icon', label: 'ICON', api: 'icon_seamless', windy: 'iconEu', note: 'Service météo allemand (DWD)' },
   { id: 'gfs', label: 'GFS', api: 'gfs_seamless', windy: 'gfs', note: 'Service météo américain (NOAA)' },
 ];
+
+// Open-Meteo est parfois indisponible quelques secondes : on réessaie seul, de moins en moins souvent.
+const RETRY_S = [5, 15, 45, 120];
 
 const LAYERS = [
   { id: 'radar', label: 'Radar' },
@@ -228,6 +231,7 @@ const SKY = {
   day: [[36, 104, 176], [111, 171, 219]], dusk: [[52, 62, 118], [226, 132, 92]], night: [[9, 16, 38], [34, 50, 88]],
   greyDay: [[78, 96, 116], [136, 152, 168]], greyNight: [[18, 24, 36], [42, 52, 68]],
 };
+const WET = ['drizzle', 'rain', 'heavy', 'sleet', 'snow', 'storm'];
 const COVER = { clear: 0.04, partly: 0.42, cloud: 0.9, fog: 0.8, drizzle: 0.8, rain: 0.95, heavy: 1, sleet: 0.95, snow: 0.9, storm: 1 };
 const still = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -581,6 +585,7 @@ export class MeteoDomicile extends BaseElement {
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    clearTimeout(this._retry);
     this._timer = null;
     this._stopPlay();
     this._scene?.stop();
@@ -608,8 +613,10 @@ export class MeteoDomicile extends BaseElement {
 
   /* ----- Données ----- */
 
-  async _load() {
+  async _load(only = MODELS) {
+    clearTimeout(this._retry);
     if (this._loading) return;
+    if (only === MODELS) this._tries = 0;
     this._loading = true;
     const { lat, lon } = this._place;
     const fetchModel = async (m) => {
@@ -623,15 +630,19 @@ export class MeteoDomicile extends BaseElement {
       if (!j.hourly?.time?.length) throw new Error('réponse vide');
       return { hourly: j.hourly, daily: j.daily, at: new Map(j.hourly.time.map((t, i) => [t, i])) };
     };
-    const results = await Promise.allSettled(MODELS.map(fetchModel));
+    const results = await Promise.allSettled(only.map(fetchModel));
     this._failed = [];
     results.forEach((r, i) => {
-      if (r.status === 'fulfilled') this._data[MODELS[i].id] = r.value;
-      else { this._failed.push(MODELS[i]); console.warn(`[meteo-domicile] ${MODELS[i].label}`, r.reason); }
+      if (r.status === 'fulfilled') this._data[only[i].id] = r.value;
+      else { this._failed.push(only[i]); console.warn(`[meteo-domicile] ${only[i].label}`, r.reason); }
     });
     // En cas d'échec, on réessaie au prochain retour sur la page plutôt que dans 30 minutes.
     if (this._failed.length < MODELS.length) this._loadedAt = Date.now();
     this._loading = false;
+    if (this._failed.length && this.isConnected && this._tries < RETRY_S.length) {
+      const again = this._failed;
+      this._retry = setTimeout(() => this._load(again), RETRY_S[this._tries++] * 1000);
+    }
     this._renderForecast();
     this._loadHistory();
   }
@@ -745,7 +756,7 @@ export class MeteoDomicile extends BaseElement {
     const all = failed.length === MODELS.length;
     const stale = failed.some((m) => this._data[m.id]);
     el.replaceChildren(h('div', { class: 'alert', role: 'status' },
-      h('span', {}, all ? 'Les prévisions chiffrées ne répondent pas.' : `Modèle sans réponse : ${failed.map((m) => m.label).join(', ')}.`,
+      h('span', {}, all ? `Les prévisions ne répondent pas.${this._tries < RETRY_S.length ? ' Nouvel essai automatique dans un instant.' : ''}` : `Modèle sans réponse : ${failed.map((m) => m.label).join(', ')}.`,
         stale ? ' Les dernières valeurs reçues restent affichées.' : ''),
       h('button', { type: 'button', onclick: () => this._load() }, 'Réessayer')));
   }
@@ -913,7 +924,7 @@ export class MeteoDomicile extends BaseElement {
     const wind = own(f.wind);
     ui.facts.replaceChildren(
       fact('Ressenti', deg(v.feels)),
-      fact('Pluie', own(f.rain, 1) ?? (v.rain === null ? '–' : `${nf(v.rain, 1)} mm`), 'sur une heure'),
+      fact('Pluie', own(f.rain, 1) ?? (v.rain === null ? '–' : v.rain < 0.1 && WET.includes(sk.kind) ? '< 0,1 mm' : `${nf(v.rain, 1)} mm`), 'sur une heure'),
       fact('Vent', wind ?? (v.wind === null ? '–' : `${nf(v.wind)} km/h`), compass(v.dir)),
       fact('Rafales', v.gust === null ? '–' : `${nf(v.gust)} km/h`),
       fact('Humidité', own(f.outdoorHumidity) ?? (v.hum === null ? '–' : `${nf(v.hum)} %`)),
@@ -942,7 +953,8 @@ export class MeteoDomicile extends BaseElement {
   _outlook(list) {
     const at = (t, i) => (i === 0 && !this._day ? 'en ce moment' : `vers ${hourLabel(t)}`);
     const wet = list.findIndex((t) => (this._get('precipitation', t) || 0) >= 0.2);
-    let rain = 'Pas de pluie prévue';
+    const damp = list.findIndex((t) => WET.includes(sky(this._get('weather_code', t) ?? NaN).kind));
+    let rain = damp < 0 ? 'Pas de pluie prévue' : `Quelques ${sky(this._get('weather_code', list[damp])).kind === 'snow' ? 'flocons' : 'gouttes'} possibles ${at(list[damp], damp)}`;
     if (wet >= 0) {
       const snow = sky(this._get('weather_code', list[wet]) ?? NaN).kind === 'snow';
       const total = list.reduce((n, t) => n + (this._get('precipitation', t) || 0), 0);
