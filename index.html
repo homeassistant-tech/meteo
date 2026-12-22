@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Météo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Prévisions météo animées, heure par heure et sur 7 jours.">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Météo">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#10151d" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icone-180.png">
+<link rel="icon" href="icone-192.png">
+<style>
+:root { color-scheme:light dark; --primary-text-color:#191919; --secondary-text-color:#5f6670; --card-background-color:#fff; --divider-color:#dfe3e8; --primary-color:#257de0; --fond:#f3f5f8; --ha-card-border-radius:16px; }
+@media (prefers-color-scheme:dark) { :root { --primary-text-color:#eef1f5; --secondary-text-color:#a3acb8; --card-background-color:#1a212b; --divider-color:#2f3946; --primary-color:#6aabf1; --fond:#10151d; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--fond); color:var(--primary-text-color); font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; -webkit-text-size-adjust:100%; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+header { max-width:1180px; margin:0 auto; padding:10px 16px 0; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+h1 { font-size:24px; margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+button, input { font:inherit; color:inherit; }
+button { min-height:44px; padding:0 14px; border-radius:10px; border:1px solid var(--divider-color); background:var(--card-background-color); cursor:pointer; }
+button:focus-visible, input:focus-visible { outline:2px solid var(--primary-color); outline-offset:2px; }
+#choix { max-width:560px; margin:0 auto; padding:20px 16px; }
+#choix h2 { font-size:24px; margin:0 0 14px; }
+form { display:flex; gap:8px; }
+input { flex:1; min-width:0; min-height:44px; padding:0 12px; border-radius:10px; border:1px solid var(--divider-color); background:var(--card-background-color); }
+#ici { width:100%; margin-top:10px; }
+#liste { margin-top:14px; display:grid; gap:8px; }
+#liste button { text-align:left; padding:10px 14px; } #liste small { display:block; color:var(--secondary-text-color); }
+#etat { color:var(--secondary-text-color); margin:12px 0 0; min-height:1.45em; }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header id="tete" hidden><h1 id="lieu"></h1><button id="changer" type="button">Changer</button></header>
+<main>
+  <section id="choix" hidden>
+    <h2>Où veux-tu la météo ?</h2>
+    <form id="recherche"><input id="ville" type="search" autocomplete="off" enterkeyhint="search" placeholder="Nom de la commune" aria-label="Nom de la commune" required><button>Chercher</button></form>
+    <button id="ici" type="button">Utiliser ma position</button>
+    <p id="etat" role="status"></p>
+    <div id="liste"></div>
+  </section>
+  <div id="meteo"></div>
+</main>
+<noscript>Cette application a besoin de JavaScript.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>
