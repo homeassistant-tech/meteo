@@ -7,7 +7,7 @@
  *
  * La position envoyée à Windy et à Open-Meteo est arrondie à 0,01° (environ 1 km).
  */
-const VERSION = '2.1.1';
+const VERSION = '2.2.0';
 const REFRESH_MS = 30 * 60 * 1000;
 
 const MODELS = [
@@ -235,6 +235,97 @@ const WET = ['drizzle', 'rain', 'heavy', 'sleet', 'snow', 'storm'];
 const COVER = { clear: 0.04, partly: 0.42, cloud: 0.9, fog: 0.8, drizzle: 0.8, rain: 0.95, heavy: 1, sleet: 0.95, snow: 0.9, storm: 1 };
 const still = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
+/* ---------- Décor : Venelles ---------- */
+
+// Dessin original, d'après la silhouette de Venelles-le-Haut : l'ancien clocher carré, le château d'eau
+// rond collé à sa droite, les toits de tuiles, les pins, et la Sainte-Victoire à gauche.
+// Maisons : [x, bas, largeur, hauteur, mur, toit pignon]. Origine au pied du clocher, y vers le haut.
+const HOUSES = [
+  [-58, 8, 25, 21, 0, 0], [-36, 11, 21, 25, 2, 1], [44, 8, 22, 23, 1, 0], [64, 3, 26, 21, 3, 1],
+  [-76, -5, 26, 21, 3, 1], [-52, -6, 24, 24, 1, 0], [-30, -4, 28, 23, 4, 0], [-3, -5, 24, 24, 0, 1], [20, -6, 27, 21, 2, 0], [46, -8, 24, 23, 4, 1], [69, -12, 27, 21, 0, 0], [92, -10, 22, 19, 1, 1],
+  [-90, -21, 27, 21, 0, 0], [-64, -22, 25, 23, 2, 1], [-40, -21, 27, 21, 3, 0], [-14, -23, 25, 24, 1, 1], [11, -22, 29, 21, 4, 0], [39, -24, 25, 23, 0, 1], [63, -26, 28, 21, 3, 0], [90, -26, 24, 21, 2, 0],
+];
+const WALLS = [[238, 212, 170], [226, 178, 134], [244, 226, 198], [217, 160, 118], [234, 199, 150]];
+const ROOFS = [[190, 104, 70], [176, 92, 62], [203, 122, 84]];
+
+function paintVillage(g, w, h, { light, grey, snow, warm, haze }) {
+  const night = [20, 27, 46];
+  const lit = (c) => mix(mix(mix(c, [150, 156, 166], grey * 0.34), [240, 150, 96], warm * 0.2), night, (1 - light) * 0.8);
+  const shade = (c) => lit(c.map((v) => v * 0.72));
+  const tile = (c) => lit(mix(c, [238, 243, 250], snow * 0.85));
+  const poly = (c, ...p) => { g.fillStyle = rgb(c); g.beginPath(); p.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.fill(); };
+  const lamp = (a) => `rgba(255,206,116,${a * smooth((0.75 - light) * 2)})`;
+
+  // La Sainte-Victoire : longue crête bleutée, puis falaise claire qui tombe vers la droite.
+  const m = Math.min(w, 760) * 0.62; const my = h * 0.76; const mh = h * 0.2;
+  const M = (x, y) => [x * m, my - y * mh];
+  const back = (c) => mix(lit(c), haze, 0.34);
+  poly(back([150, 168, 186]), [0, h], M(0, 0.42), M(0.14, 0.52), M(0.28, 0.62), M(0.42, 0.78), M(0.52, 0.86), M(0.6, 1), M(0.66, 0.95), M(0.74, 0.84), M(0.82, 0.55), M(0.92, 0.32), M(1.1, 0.2), M(1.4, 0.1), [w, my - mh * 0.14], [w, h]);
+  poly(back([238, 224, 212]), M(0.6, 1), M(0.66, 0.95), M(0.74, 0.84), M(0.82, 0.55), M(0.92, 0.32), M(0.8, 0.36), M(0.72, 0.5), M(0.66, 0.6), M(0.6, 0.72), M(0.56, 0.82));
+  poly(back([128, 148, 160]), [0, h], [0, my - mh * 0.16], [w * 0.2, my - mh * 0.24], [w * 0.42, my - mh * 0.12], [w * 0.7, my - mh * 0.2], [w, my - mh * 0.08], [w, h]);
+
+  const k = Math.min(h / 350, 1.15) * Math.min(1, w / 340);
+  const ox = w > 700 ? w * 0.72 : w - 128 * k; const oy = h * 0.655;
+  g.save(); g.translate(ox, oy); g.scale(k, -k); // y vers le haut, comme les coordonnées des maisons
+
+  const pine = (x, y, r, c = [58, 88, 62]) => {
+    g.fillStyle = rgb(lit([96, 72, 54])); g.fillRect(x - 1, y, 2, r * 1.1);
+    g.fillStyle = rgb(lit(c.map((v) => v * 0.8))); g.beginPath(); g.ellipse(x, y + r * 1.25, r * 1.1, r * 0.66, 0, 0, 7); g.fill();
+    g.fillStyle = rgb(lit(mix(c, [238, 243, 250], snow * 0.5))); g.beginPath(); g.ellipse(x + r * 0.12, y + r * 1.42, r * 0.9, r * 0.46, 0, 0, 7); g.fill();
+  };
+  const cypress = (x, y, t) => { g.fillStyle = rgb(lit([44, 72, 54])); g.beginPath(); g.moveTo(x, y + t); g.quadraticCurveTo(x + t * 0.17, y + t * 0.4, x + t * 0.08, y); g.lineTo(x - t * 0.08, y); g.quadraticCurveTo(x - t * 0.17, y + t * 0.4, x, y + t); g.fill(); };
+
+  // Butte boisée.
+  g.fillStyle = rgb(lit([92, 112, 76])); g.beginPath(); g.moveTo(-230, -70);
+  g.bezierCurveTo(-170, -34, -110, -8, -62, 8); g.bezierCurveTo(-30, 17, 50, 17, 84, 4); g.bezierCurveTo(120, -10, 150, -24, 420, -44); g.lineTo(420, -120); g.lineTo(-230, -120); g.fill();
+  [[-122, -14, 9], [-108, -9, 12], [-94, -4, 11], [-81, 1, 13], [-69, 5, 12], [104, -4, 11], [119, -12, 10], [150, -22, 11], [190, -28, 12], [240, -34, 11]].forEach((p) => pine(...p));
+
+  // Clocher : tour carrée vue d'angle, sommet presque plat, sans flèche.
+  const H = 74;
+  poly(shade([222, 198, 162]), [-32, 4], [-32, 30], [-13, 39], [-13, 4]);
+  poly(tile(ROOFS[1]), [-34, 29], [-13, 40], [-13, 36.5], [-34, 26]);
+  poly(shade([206, 184, 152]), [-13, 0], [-13, H], [-2, H + 1], [-2, 0]);
+  poly(lit([226, 203, 166]), [-2, 0], [-2, H + 1], [13, H], [13, 0]);
+  poly(lit(mix([240, 222, 190], [245, 248, 252], snow)), [-14.5, H - 1], [-14.5, H + 2], [-2, H + 3.2], [14.5, H + 2], [14.5, H - 1], [-2, H]);
+  const slot = (x, y, a, b) => { g.fillStyle = rgb(lit([70, 58, 52])); g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + b - a / 2); g.arc(x + a / 2, y + b - a / 2, a / 2, Math.PI, 0, true); g.lineTo(x + a, y); g.fill(); g.fillStyle = lamp(0.5); g.fillRect(x, y, a, b - a / 2); };
+  slot(1.6, H - 21, 3.2, 14); slot(7, H - 21, 3.2, 14); slot(-9, H - 20, 2.8, 12);
+
+  // Château d'eau : cylindre plus bas et plus large, collé à droite.
+  const cw = 44; const ch = 54; const cx = 12;
+  const f = g.createLinearGradient(cx, 0, cx + cw, 0);
+  f.addColorStop(0, rgb(shade([190, 176, 160]))); f.addColorStop(0.38, rgb(lit([236, 214, 184]))); f.addColorStop(0.72, rgb(lit([255, 232, 196]))); f.addColorStop(1, rgb(lit([222, 198, 166])));
+  g.fillStyle = f; g.fillRect(cx, 0, cw, ch);
+  g.fillStyle = rgb(shade([176, 150, 124])); g.fillRect(cx, ch * 0.47, cw, 2.2);
+  poly(tile([164, 116, 92]), [cx - 2.5, ch - 0.5], [cx + cw / 2, ch + 9], [cx + cw + 2.5, ch - 0.5]);
+  g.strokeStyle = rgb(lit([92, 84, 80])); g.lineWidth = 0.9; g.beginPath(); g.moveTo(cx + cw / 2, ch + 8); g.lineTo(cx + cw / 2, ch + 24); g.stroke();
+  g.fillStyle = rgb(lit([84, 70, 62])); g.fillRect(cx + 15, ch * 0.62, 2.4, 11); g.fillRect(cx + 28, ch * 0.62, 2.4, 11);
+
+  // Maisons, du haut vers le bas de la butte.
+  HOUSES.forEach(([x, y, a, b, c, gable], i) => {
+    const top = y + b; const wall = WALLS[c]; const roof = ROOFS[i % 3];
+    poly(lit(wall), [x, y - 14], [x, top], [x + a, top], [x + a, y - 14]);
+    poly(shade(wall), [x + a * 0.8, y - 14], [x + a * 0.8, top], [x + a, top], [x + a, y - 14]);
+    if (gable) { poly(lit(wall), [x, top - 0.2], [x + a / 2, top + 6], [x + a, top - 0.2]); poly(tile(roof), [x - 1.6, top - 1], [x + a / 2, top + 7.6], [x + a + 1.6, top - 1], [x + a + 1.6, top + 1.4], [x + a / 2, top + 10], [x - 1.6, top + 1.4]); }
+    else { poly(tile(roof), [x - 1.6, top - 0.5], [x + 2.6, top + 7], [x + a - 2.6, top + 7], [x + a + 1.6, top - 0.5]); g.fillStyle = rgb(lit(mix(wall, [255, 246, 230], 0.5))); g.fillRect(x - 0.6, top - 1.6, a + 1.2, 1.2); }
+    const n = a > 25 ? 3 : 2; const shut = lit([[120, 146, 176], [122, 152, 128], [150, 132, 168]][i % 3]);
+    for (let q = 0; q < n; q++) {
+      const wx = x + a * ((q + 0.55) / (n + 0.25)) - 1.3; const wy = top - 9.5;
+      g.fillStyle = rgb(shut); g.fillRect(wx - 1.7, wy, 6, 5.4);
+      g.fillStyle = rgb(lit([74, 66, 66])); g.fillRect(wx, wy, 2.6, 5.4);
+      if ((i * 7 + q * 5) % 4 < 2) { g.fillStyle = lamp(0.95); g.fillRect(wx, wy, 2.6, 5.4); }
+    }
+  });
+  [[-97, -26, 26], [-68, -12, 21], [-6, -27, 23], [37, -13, 22], [88, -29, 27], [117, -34, 24]].forEach((p) => cypress(...p));
+  [[-150, -50, 12], [-128, -44, 14], [-108, -42, 11], [126, -46, 13], [156, -50, 12], [196, -52, 14], [240, -54, 12]].forEach((p) => pine(p[0], p[1], p[2], [84, 108, 66]));
+  g.restore();
+
+  // Premier plan sombre, sous les commandes : oliviers et vergers.
+  const ground = mix([14, 21, 32], [44, 68, 56], light);
+  g.fillStyle = rgb(mix(ground, [170, 182, 196], snow * 0.25)); g.beginPath(); g.moveTo(0, h); g.lineTo(0, h * 0.775);
+  g.bezierCurveTo(w * 0.22, h * 0.755, w * 0.42, h * 0.8, w * 0.62, h * 0.785); g.bezierCurveTo(w * 0.8, h * 0.77, w * 0.9, h * 0.785, w, h * 0.775); g.lineTo(w, h); g.fill();
+  for (let i = 0; i < w / 17; i++) { const r = 6 + ((i * 37) % 7); g.beginPath(); g.ellipse(i * 17 + ((i * 13) % 9), h * 0.785 + ((i * 29) % 6), r, r * 0.72, 0, 0, 7); g.fill(); }
+}
+
 class Scene {
   constructor(canvas, onFrame) {
     this.c = canvas;
@@ -314,6 +405,23 @@ class Scene {
     document.removeEventListener('visibilitychange', this.onVis);
   }
 
+  // Le village n'est repeint que si la lumière ou le temps change ; sinon, on recopie l'image.
+  _village(light, warm, haze) {
+    const { w, h, now: n } = this;
+    const look = { light, grey: smooth(n.cover * 1.1 - 0.15), snow: clamp(n.snow * 1.5), warm: warm * clamp(1.2 - n.cover), haze };
+    const key = [w, h, ...[look.light, look.grey, look.snow, look.warm].map((v) => Math.round(v * 40)), Math.round(haze[0] / 6)].join();
+    if (key !== this.townKey) {
+      this.townKey = key;
+      this.town = this.town || document.createElement('canvas');
+      const r = Math.min(globalThis.devicePixelRatio || 1, 2);
+      this.town.width = w * r; this.town.height = h * r;
+      const g = this.town.getContext('2d');
+      g.setTransform(r, 0, 0, r, 0, 0);
+      paintVillage(g, w, h, look);
+    }
+    this.g.drawImage(this.town, 0, 0, w, h);
+  }
+
   draw(dt) {
     const { g, w, h, now: n, goal } = this;
     if (!w) return;
@@ -370,6 +478,8 @@ class Scene {
     }
     g.globalAlpha = 1;
 
+    this._village(light, near, col[1]);
+
     const lean = clamp(n.wind / 60) * 0.5;
     if (n.rain > 0.02) {
       g.strokeStyle = 'rgba(205,226,248,.62)'; g.lineWidth = 1.3; g.beginPath();
@@ -386,14 +496,6 @@ class Scene {
         g.beginPath(); g.arc(q.x * w, q.y * h, q.r, 0, 7); g.fill();
       }
     }
-
-    // Relief au premier plan.
-    const ridge = (pts, c) => { g.fillStyle = rgb(c); g.beginPath(); g.moveTo(0, h); pts.forEach(([x, y]) => g.lineTo(x * w, h * y)); g.lineTo(w, h); g.fill(); };
-    const far = mix([24, 34, 54], [92, 120, 146], light);
-    ridge([[0, 0.8], [0.14, 0.77], [0.3, 0.75], [0.44, 0.7], [0.55, 0.62], [0.6, 0.585], [0.635, 0.6], [0.7, 0.605], [0.78, 0.635], [0.88, 0.67], [1, 0.72]], mix(far, col[1], 0.28));
-    const front = mix([14, 21, 32], [38, 66, 66], light);
-    g.fillStyle = rgb(front); g.beginPath(); g.moveTo(0, h); g.lineTo(0, h * 0.8);
-    g.bezierCurveTo(w * 0.25, h * 0.73, w * 0.4, h * 0.84, w * 0.62, h * 0.79); g.bezierCurveTo(w * 0.8, h * 0.75, w * 0.9, h * 0.8, w, h * 0.77); g.lineTo(w, h); g.fill();
 
     if (n.fog > 0.02) {
       for (let i = 0; i < 3; i++) {
