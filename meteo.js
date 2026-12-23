@@ -7,7 +7,7 @@
  *
  * La position envoyée à Windy et à Open-Meteo est arrondie à 0,01° (environ 1 km).
  */
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const REFRESH_MS = 30 * 60 * 1000;
 
 const MODELS = [
@@ -1235,9 +1235,11 @@ export class MeteoDomicile extends BaseElement {
     if (felt.length) {
       const lo = Math.min(...felt);
       const hi = Math.max(...felt);
-      const wear = hi < 5 ? 'Gros manteau, bonnet et gants' : hi < 12 ? 'Manteau chaud' : hi < 18 ? 'Veste ou pull' : hi < 24 ? (lo < 14 ? 'Tenue légère, avec une veste' : 'Tenue légère') : hi < 32 ? 'Tenue d’été' : 'Reste au frais et bois souvent';
+      // Le milieu de la journée ressentie : un matin froid compte autant qu'un après-midi doux.
+      const mid = (lo + hi) / 2;
+      const wear = hi >= 32 ? 'Reste au frais et bois souvent' : mid < 3 ? 'Gros manteau, bonnet et gants' : mid < 10 ? 'Manteau chaud' : mid < 16 ? 'Veste ou pull' : mid < 22 ? 'Tenue légère, avec une veste' : 'Tenue d’été';
       const range = Math.round(lo) === Math.round(hi) ? `ressenti autour de ${deg(lo)}` : `ressenti de ${deg(lo)} à ${deg(hi)}`;
-      tips.push(['wear', wear, `${range}${hi - lo >= 10 ? ', habille-toi en couches' : ''}.`]);
+      tips.push(['wear', wear, `${range}${hi - lo >= 10 && mid < 22 ? ', habille-toi en couches' : ''}.`]);
     }
     const span = (a) => (a.length === 1 ? `vers ${hourLabel(a[0])}` : `entre ${hourLabel(a[0])} et ${hourLabel(a[a.length - 1])}`);
     const gust = Math.max(0, ...list('wind_gusts_10m'));
