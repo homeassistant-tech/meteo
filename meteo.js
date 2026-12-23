@@ -7,7 +7,7 @@
  *
  * La position envoyée à Windy et à Open-Meteo est arrondie à 0,01° (environ 1 km).
  */
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const REFRESH_MS = 30 * 60 * 1000;
 
 const MODELS = [
@@ -19,6 +19,13 @@ const MODELS = [
 
 // Open-Meteo est parfois indisponible quelques secondes : on réessaie seul, de moins en moins souvent.
 const RETRY_S = [5, 15, 45, 120];
+
+const POLLENS = {
+  // Seuils faible / moyen / élevé en grains/m³, échelle du National Allergy Bureau.
+  alder_pollen: ['aulne', 15, 90], birch_pollen: ['bouleau', 15, 90], olive_pollen: ['olivier', 15, 90],
+  grass_pollen: ['graminées', 5, 20], mugwort_pollen: ['armoise', 10, 50], ragweed_pollen: ['ambroisie', 10, 50],
+};
+const AIR = `european_aqi,uv_index,${Object.keys(POLLENS).join()}`;
 
 const LAYERS = [
   { id: 'radar', label: 'Radar' },
@@ -151,7 +158,7 @@ export function findSensors(hass, config = {}) {
 
 const nf = (v, d = 0) => (v === null || v === undefined || !Number.isFinite(v) ? '–' : (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const deg = (v, d = 0) => (Number.isFinite(v) ? `${nf(v, d)}°` : '–');
-const hourLabel = (t) => `${Number(t.slice(11, 13))} h`;
+const hourLabel = (t) => `${Number(t.slice(11, 13))}\u00a0h`;
 const dayDate = (t) => new Date(`${t.slice(0, 10)}T12:00:00Z`);
 const dayName = (t, style = 'long') => dayDate(t).toLocaleDateString('fr-FR', { weekday: style, timeZone: 'UTC' });
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -556,6 +563,18 @@ section { background:var(--card); border-radius:var(--ha-card-border-radius,12px
 @keyframes bolt { 0%,100% { opacity:1; } 50% { opacity:.45; } }
 @media (prefers-reduced-motion:reduce) { .sym * { animation:none !important; } }
 
+.tips { list-style:none; margin:0; padding:0; display:grid; gap:12px; }
+.tips li { display:grid; grid-template-columns:26px minmax(0,1fr); gap:12px; align-items:start; }
+.tips svg { width:26px; height:26px; fill:none; stroke:var(--s-arome); stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.tips b { font-weight:600; }
+.quarters { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:4px; margin-top:12px; }
+.quarters div { text-align:center; font-size:12px; color:var(--ink2); white-space:nowrap; }
+.quarters .col { height:56px; border-radius:6px; background:color-mix(in srgb, var(--ink) 7%, transparent); display:flex; align-items:flex-end; overflow:hidden; margin-bottom:4px; }
+.quarters .col i { width:100%; background:var(--s-arome); border-radius:4px 4px 0 0; }
+.airs { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:16px 28px; }
+.airs dt { font-size:14px; } .airs dd { margin:0; } .airs strong { font-size:21px; font-weight:600; }
+.meter { height:8px; border-radius:4px; background:var(--line); margin:6px 0; overflow:hidden; } .meter i { display:block; height:100%; border-radius:4px; }
+
 .rooms { display:grid; grid-template-columns:repeat(auto-fill,minmax(146px,1fr)); gap:4px 16px; }
 .room { text-align:left; padding:10px 0; border-top:1px solid var(--line); min-width:0; }
 .room .n { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
@@ -680,7 +699,11 @@ export class MeteoDomicile extends BaseElement {
       const w = this._slots?.chart.clientWidth;
       if (w && w !== this._chartWidth) this._renderChart();
     });
-    this._onVisible = () => { if (!document.hidden && Date.now() - (this._loadedAt || 0) > REFRESH_MS) this._load(); };
+    this._onVisible = () => {
+      if (document.hidden) return;
+      if (Date.now() - (this._loadedAt || 0) > REFRESH_MS) this._load();
+      else if (Date.now() - (this._extrasAt || 0) > 5 * 60 * 1000) this._loadExtras();
+    };
     document.addEventListener('visibilitychange', this._onVisible);
     if (this._hass) this._start();
   }
@@ -688,6 +711,9 @@ export class MeteoDomicile extends BaseElement {
   disconnectedCallback() {
     clearInterval(this._timer);
     clearTimeout(this._retry);
+    clearInterval(this._quick);
+    clearTimeout(this._extrasRetry);
+    this._quick = null;
     this._timer = null;
     this._stopPlay();
     this._scene?.stop();
@@ -705,6 +731,7 @@ export class MeteoDomicile extends BaseElement {
       this._renderHero(true);
     }
     if (!this._timer) this._timer = setInterval(() => { if (!document.hidden) this._load(); }, REFRESH_MS);
+    if (!this._quick) this._quick = setInterval(() => { if (!document.hidden) this._loadExtras(); }, 10 * 60 * 1000);
     if (force || Date.now() - (this._loadedAt || 0) > REFRESH_MS) this._load();
   }
 
@@ -718,7 +745,7 @@ export class MeteoDomicile extends BaseElement {
   async _load(only = MODELS) {
     clearTimeout(this._retry);
     if (this._loading) return;
-    if (only === MODELS) this._tries = 0;
+    if (only === MODELS) { this._tries = 0; this._loadExtras(); }
     this._loading = true;
     const { lat, lon } = this._place;
     const fetchModel = async (m) => {
@@ -747,6 +774,36 @@ export class MeteoDomicile extends BaseElement {
     }
     this._renderForecast();
     this._loadHistory();
+  }
+
+  /* Pluie au quart d'heure, air, UV et pollens. */
+  async _loadExtras(again) {
+    clearTimeout(this._extrasRetry);
+    this._extrasAt = Date.now();
+    const { lat, lon } = this._place;
+    const get = async (url, params) => {
+      const q = new URLSearchParams({ latitude: lat, longitude: lon, timezone: this._hass.config.time_zone, ...params });
+      const r = await fetch(`${url}?${q}`, { signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    };
+    const quarters = async (params) => {
+      const d = (await get('https://api.open-meteo.com/v1/forecast', { minutely_15: 'precipitation', forecast_minutely_15: 10, ...params })).minutely_15;
+      if (!d?.precipitation?.some(Number.isFinite)) throw new Error('réponse vide');
+      return { ...d, source: params.models ? 'AROME' : 'Open-Meteo' };
+    };
+    const [rain, air] = await Promise.allSettled([
+      // AROME d'abord ; hors de sa zone, le meilleur modèle disponible.
+      quarters({ models: 'meteofrance_seamless' }).catch(() => quarters({})),
+      get('https://air-quality-api.open-meteo.com/v1/air-quality', { hourly: AIR, forecast_days: 4 }).then((j) => { if (!j.hourly?.time?.length) throw new Error('réponse vide'); return j.hourly; }),
+    ]);
+    this._quarters = rain.status === 'fulfilled' ? rain.value : null;
+    // L'air change lentement : la dernière réponse reste valable si la nouvelle échoue.
+    if (air.status === 'fulfilled') this._air = air.value;
+    for (const x of [rain, air]) if (x.status === 'rejected') console.warn('[meteo-domicile] complément', x.reason);
+    this._extrasDone = true;
+    if ((rain.status === 'rejected' || air.status === 'rejected') && !again && this.isConnected) this._extrasRetry = setTimeout(() => this._loadExtras(true), 20000);
+    this._renderExtras();
   }
 
   async _loadHistory() {
@@ -802,7 +859,7 @@ export class MeteoDomicile extends BaseElement {
     this._scene?.stop();
     this._scene = null;
     this._slots = {
-      home: slot('home'), alert: slot('wide', 'div'), hours: slot('wide'), bar: h('div', { class: 'bar' }),
+      home: slot('home'), tips: slot('tipbox'), rain: slot('rainbox'), air: slot('wide'), alert: slot('wide', 'div'), hours: slot('wide'), bar: h('div', { class: 'bar' }),
       chart: h('div'), days: slot(this._config.standalone ? 'days wide' : 'days'), map: slot('wide'),
     };
     this._chartWidth = 0;
@@ -817,11 +874,12 @@ export class MeteoDomicile extends BaseElement {
     const hero = h('section', { class: 'hero wide' }, h('div', { class: 'scene' }, ui.canvas,
       h('div', { class: 'over' }, ui.when, ui.temp, ui.what, ui.src, h('div', { class: 'play' }, ui.play, ui.range))), ui.facts);
     this._root = h('div', { class: 'app' },
-      h('div', { class: 'grid' }, hero, S.alert, S.hours, S.days, this._config.standalone ? null : S.home, S.map,
+      h('div', { class: 'grid' }, hero, S.alert, S.tips, S.rain, S.hours, S.days, this._config.standalone ? null : S.home, S.air, S.map,
         h('section', { class: 'wide' }, h('details', { class: 'more' }, h('summary', {}, 'Comparer les modèles'), h('div', { class: 'grid', style: 'grid-template-columns:minmax(0,1fr)' }, S.bar, S.chart))),
         h('p', { class: 'foot muted wide' },
           this._config.standalone ? 'Carte : ' : 'Mesures : Home Assistant. Carte : ', h('a', { href: 'https://www.windy.com', target: '_blank', rel: 'noopener' }, 'Windy'),
-          '. Prévisions chiffrées : ', h('a', { href: 'https://open-meteo.com', target: '_blank', rel: 'noopener' }, 'Open-Meteo'), '.')));
+          '. Prévisions chiffrées : ', h('a', { href: 'https://open-meteo.com', target: '_blank', rel: 'noopener' }, 'Open-Meteo'),
+          '. Air, UV et pollens : ', h('a', { href: 'https://atmosphere.copernicus.eu', target: '_blank', rel: 'noopener' }, 'CAMS'), ' via Open-Meteo.')));
     this.shadowRoot.replaceChildren(h('style', {}, CSS), this._root);
     this._sensorKey = null;
     this._playIcon();
@@ -847,6 +905,7 @@ export class MeteoDomicile extends BaseElement {
     this._renderHero();
     this._renderChart();
     this._renderDays();
+    this._renderExtras();
     this._renderWindy();
   }
 
@@ -970,6 +1029,7 @@ export class MeteoDomicile extends BaseElement {
     this._pos = 0;
     this._renderHours();
     this._renderDays();
+    this._renderExtras();
     if (day) { const noon = this._list.findIndex((t) => t.slice(11, 13) === '12'); this._pos = Math.max(noon, 0); }
     this._renderHero();
     this._markHour(true);
@@ -1121,6 +1181,150 @@ export class MeteoDomicile extends BaseElement {
           h('span', { class: 'track' }, h('i', { style: `left:${pct(min)}%;width:${Math.max(pct(max) - pct(min), 3)}%;background:var(--s-arome)` })), h('span', {}, deg(max))),
         h('span', { class: 'muted' }, notes.join(', '))));
     })), ...(relay ? [h('p', { class: 'muted', style: 'margin-top:8px' }, `Prévision ${MODELS.find((x) => x.id === rows[0].m).label}, puis ${MODELS.find((x) => x.id === relay.m).label} à partir de ${dayName(relay.t)}.`)] : []));
+  }
+
+  /* ----- Conseil, pluie proche, air ----- */
+
+  _renderExtras() {
+    this._renderTips();
+    this._renderRain();
+    this._renderAir();
+  }
+
+  // Le jour choisi, sinon aujourd'hui, ou demain à partir de 20 h.
+  get _target() {
+    if (this._day) return this._day;
+    const today = this._now.slice(0, 10);
+    if (Number(this._now.slice(11, 13)) < 20) return today;
+    return new Date(Date.parse(`${today}T12:00:00Z`) + 864e5).toISOString().slice(0, 10);
+  }
+
+  _dayWord(day) {
+    const today = this._now.slice(0, 10);
+    const gap = Math.round((Date.parse(day) - Date.parse(today)) / 864e5);
+    return gap === 0 ? 'aujourd’hui' : gap === 1 ? 'demain' : dayName(day);
+  }
+
+  // Maximum d'une mesure de l'air sur un jour, avec son heure.
+  _airMax(key, day) {
+    const a = this._air;
+    let best = null;
+    a?.time.forEach((t, i) => {
+      const v = a[key]?.[i];
+      if (t.startsWith(day) && t >= this._now && Number.isFinite(v) && (!best || v > best.v)) best = { v, t };
+    });
+    return best;
+  }
+
+  _pollen(day) {
+    const all = Object.entries(POLLENS).map(([key, [name, mid, high]]) => {
+      const m = this._airMax(key, day);
+      return m && { name, v: m.v, level: m.v < 1 ? 0 : m.v < mid ? 1 : m.v < high ? 2 : 3 };
+    }).filter(Boolean).sort((a, b) => b.level - a.level || b.v - a.v);
+    return all.length ? all : null;
+  }
+
+  _tips(day) {
+    const any = Object.values(this._data)[0];
+    const hours = any ? any.hourly.time.filter((t) => t.startsWith(day) && t >= this._now && this._source(t)) : [];
+    const awake = hours.filter((t) => { const n = Number(t.slice(11, 13)); return n >= 7 && n <= 22; });
+    if (!awake.length) return [];
+    const list = (key, from = awake) => from.map((t) => this._get(key, t)).filter((v) => v !== null);
+    const felt = list('apparent_temperature');
+    const tips = [];
+    if (felt.length) {
+      const lo = Math.min(...felt);
+      const hi = Math.max(...felt);
+      const wear = hi < 5 ? 'Gros manteau, bonnet et gants' : hi < 12 ? 'Manteau chaud' : hi < 18 ? 'Veste ou pull' : hi < 24 ? (lo < 14 ? 'Tenue légère, avec une veste' : 'Tenue légère') : hi < 32 ? 'Tenue d’été' : 'Reste au frais et bois souvent';
+      const range = Math.round(lo) === Math.round(hi) ? `ressenti autour de ${deg(lo)}` : `ressenti de ${deg(lo)} à ${deg(hi)}`;
+      tips.push(['wear', wear, `${range}${hi - lo >= 10 ? ', habille-toi en couches' : ''}.`]);
+    }
+    const span = (a) => (a.length === 1 ? `vers ${hourLabel(a[0])}` : `entre ${hourLabel(a[0])} et ${hourLabel(a[a.length - 1])}`);
+    const gust = Math.max(0, ...list('wind_gusts_10m'));
+    const snowy = awake.filter((t) => sky(this._get('weather_code', t) ?? NaN).kind === 'snow');
+    const wet = awake.filter((t) => (this._get('precipitation', t) || 0) >= 0.2 && !snowy.includes(t));
+    if (snowy.length) tips.push(['cold', 'Neige possible', `${span(snowy)}. Prudence sur la route.`]);
+    if (wet.length) {
+      const mm = wet.reduce((n, t) => n + this._get('precipitation', t), 0);
+      tips.push(['rain', gust >= 50 ? 'Imperméable plutôt que parapluie' : 'Prends un parapluie', `pluie ${span(wet)}, ${nf(mm, 1)} mm.`]);
+    } else if (!snowy.length) tips.push(['rain', 'Pas besoin de parapluie', 'aucune pluie notable prévue.']);
+    const dawn = list('temperature_2m', hours.filter((t) => Number(t.slice(11, 13)) <= 9));
+    if (dawn.length && Math.min(...dawn) <= 0.5) tips.push(['cold', 'Gel au petit matin', `${deg(Math.min(...dawn))}. Pense à dégivrer la voiture.`]);
+    if (gust >= 50) tips.push(['wind', 'Vent fort', `rafales jusqu’à ${nf(gust)} km/h.`]);
+    const uv = this._airMax('uv_index', day);
+    if (uv && uv.v >= 2.5) tips.push(['sun', uv.v >= 5.5 ? 'Crème solaire, chapeau et lunettes' : 'Crème solaire et lunettes', `UV ${nf(uv.v)} vers ${hourLabel(uv.t)}.`]);
+    const aqi = this._airMax('european_aqi', day);
+    if (aqi && aqi.v > 60) tips.push(['air', 'Air de mauvaise qualité', 'évite le sport intense dehors.']);
+    const pollen = this._pollen(day)?.filter((q) => q.level === 3);
+    if (pollen?.length) tips.push(['air', 'Pollens élevés', `${pollen.map((q) => q.name).join(', ')}.`]);
+    return tips;
+  }
+
+  _renderTips() {
+    const day = this._target;
+    const tips = this._tips(day);
+    const art = {
+      wear: 'M8 3L3 7l3 4 2-1v11h8V10l2 1 3-4-5-4a4 4 0 0 1-8 0z', rain: 'M12 3v1M3 13a9 9 0 0 1 18 0zM12 13v6a2 2 0 0 1-4 0', cold: 'M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5',
+      wind: 'M3 9h11a3 3 0 1 0-3-3M3 14h15a3 3 0 1 1-3 3M3 19h6', sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.400M17.6 17.600L19 19M19 5l-1.4 1.400M6.4 17.600L5 19', air: 'M5 20c0-9 5-14 15-15 0 10-5 14-12 14M5 20c2-5 5-8 9-10',
+    };
+    this._slots.tips.replaceChildren(h('div', { class: 'head' }, h('h2', {}, `Conseil pour ${this._dayWord(day)}`)),
+      tips.length ? h('ul', { class: 'tips num' }, tips.map(([kind, lead, rest]) => h('li', {}, s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, s('path', { d: art[kind] })), h('span', {}, h('b', {}, lead), ` : ${rest}`))))
+        : this._empty('Pas assez de prévisions pour un conseil.'));
+  }
+
+  _renderRain() {
+    const el = this._slots.rain;
+    const title = h('h2', {}, 'Pluie dans les 2 heures');
+    const now = new Date().toLocaleString('sv-SE', { timeZone: this._hass.config.time_zone }).replace(' ', 'T').slice(0, 16);
+    const d = this._quarters;
+    // Chaque valeur est le cumul du quart d'heure qui se termine à l'heure indiquée.
+    const list = d ? d.time.map((t, i) => ({ t, mm: d.precipitation[i] })).filter((q) => q.t > now && Number.isFinite(q.mm)).slice(0, 8) : [];
+    if (list.length < 4) { el.replaceChildren(title, h('p', { class: 'muted' }, this._extrasDone ? 'La prévision par quart d’heure ne répond pas pour le moment.' : 'Chargement…')); return; }
+    const clock = (t) => `${Number(t.slice(11, 13))} h ${t.slice(14, 16)}`;
+    const start = (i) => (i === 0 ? now : list[i - 1].t);
+    const wet = (q) => q.mm >= 0.1;
+    const first = list.findIndex(wet);
+    let text;
+    if (first < 0) text = list.some((q) => q.mm > 0) ? 'Quelques gouttes tout au plus.' : 'Pas de pluie prévue.';
+    else {
+      const dry = list.findIndex((q, i) => i > first && !wet(q));
+      const end = dry < 0 ? 'et elle devrait durer' : `accalmie vers ${clock(start(dry))}`;
+      text = first === 0 ? `Pluie en ce moment, ${end}.` : `Pluie vers ${clock(start(first))}, ${end}.`;
+    }
+    const max = Math.max(1, ...list.map((q) => q.mm));
+    el.replaceChildren(title, h('p', {}, text), h('div', { class: 'quarters num', role: 'img', 'aria-label': `Pluie par quart d’heure : ${list.map((q, i) => `${clock(start(i))}, ${nf(q.mm, 1)} millimètre`).join(' ; ')}` },
+      list.map((q, i) => h('div', { title: `${clock(start(i))} à ${clock(q.t)} : ${nf(q.mm, 1)} mm` },
+        h('span', { class: 'col' }, h('i', { style: `height:${q.mm > 0 ? Math.max((q.mm / max) * 100, 6) : 0}%` })), i === 0 ? 'Maint.' : i % 2 ? '\u00a0' : clock(start(i)).replace(' h ', 'h')))),
+    h('p', { class: 'muted' }, first < 0 ? `Prévision ${d.source}, par quart d’heure.` : `Jusqu’à ${nf(Math.max(...list.map((q) => q.mm)), 1)} mm par quart d’heure, prévision ${d.source}.`));
+  }
+
+  _renderAir() {
+    const el = this._slots.air;
+    const day = this._target;
+    const title = h('div', { class: 'head' }, h('h2', {}, `Air, UV et pollens ${this._dayWord(day)}`));
+    const aqi = this._airMax('european_aqi', day);
+    const uv = this._airMax('uv_index', day);
+    const pollen = this._pollen(day);
+    if (!aqi && !uv && !pollen) { el.replaceChildren(title, h('p', { class: 'muted' }, !this._extrasDone ? 'Chargement…' : this._air ? 'Pas de prévision de l’air au-delà de 4 jours.' : 'La qualité de l’air ne répond pas pour le moment.')); return; }
+    const C = ['#0aac23', '#fbb315', '#f18a59', '#dc3c3d'];
+    const item = (name, word, share, color, note) => h('div', {}, h('dt', {}, name), h('dd', {}, h('strong', {}, word),
+      h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: `width:${clamp(share, 0.03) * 100}%;background:${color}` })), h('span', { class: 'muted' }, note)));
+    const items = [];
+    if (aqi) {
+      const k = [20, 40, 60, 80, 100].filter((x) => aqi.v > x).length;
+      items.push(item('Qualité de l’air', ['Bonne', 'Correcte', 'Moyenne', 'Mauvaise', 'Très mauvaise', 'Extrêmement mauvaise'][k], aqi.v / 100, C[[0, 0, 1, 2, 3, 3][k]], `Indice européen ${nf(aqi.v)} au plus haut, vers ${hourLabel(aqi.t)}`));
+    }
+    if (uv) {
+      const n = Math.round(uv.v);
+      const k = [3, 6, 8, 11].filter((x) => n >= x).length;
+      items.push(item('UV', ['Faible', 'Modéré', 'Élevé', 'Très élevé', 'Extrême'][k], uv.v / 11, C[[0, 1, 2, 3, 3][k]], n ? `Indice ${n} au plus haut, vers ${hourLabel(uv.t)}` : 'Indice 0'));
+    }
+    if (pollen) {
+      const top = pollen[0].level;
+      const names = pollen.filter((q) => q.level === top && top > 0).map((q) => q.name).join(', ');
+      items.push(item('Pollens', ['Rien à signaler', 'Faibles', 'Moyens', 'Élevés'][top], top / 3, C[top], `${names ? `${cap(names)}. ` : ''}Le cyprès n’est pas mesuré.`));
+    }
+    el.replaceChildren(title, h('dl', { class: 'airs num' }, items));
   }
 
   _renderChart() {
