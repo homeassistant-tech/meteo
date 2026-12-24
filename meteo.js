@@ -8,11 +8,11 @@
  *
  * La position envoyée à Windy et à Open-Meteo est arrondie à 0,01° (environ 1 km).
  */
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 const REFRESH_MS = 30 * 60 * 1000;
 
 // Prévision officielle, lue dans l'entité météo de Home Assistant et non chez Open-Meteo.
-const OFFICIAL = { id: 'mf', label: 'Météo-France', windy: 'arome', note: 'Prévision officielle de Météo-France, reçue par Home Assistant. Le vent, et les détails par heure au-delà de 2 jours, viennent d’AROME puis d’ECMWF.' };
+const OFFICIAL = { id: 'mf', label: 'Météo-France', windy: 'arome', note: 'Prévision officielle de Météo-France, reçue par Home Assistant. Le vent, et la pluie par heure au-delà de 2 jours, viennent d’AROME puis d’ECMWF.' };
 const MODELS = [
   { id: 'arome', label: 'AROME', api: 'meteofrance_seamless', windy: 'arome', note: 'Météo-France : AROME sur 2 jours, puis ARPEGE jusqu’à 4 jours environ' },
   { id: 'ecmwf', label: 'ECMWF', api: 'ecmwf_ifs025', windy: 'ecmwf', note: 'Centre européen, modèle IFS mondial' },
@@ -201,10 +201,9 @@ function unveil(hourly, daily) {
   // Le code du jour est le pire de ses 24 heures : une heure couverte la nuit suffirait à griser la journée.
   daily.weather_code = daily.weather_code?.map((c, d) => {
     if (!Number.isFinite(c) || c > 3) return c;
-    const n = {};
-    hourly.time.forEach((t, i) => { const k = hourly.weather_code[i]; if (t.startsWith(daily.time[d]) && hourly.is_day?.[i] && Number.isFinite(k)) n[k] = (n[k] || 0) + 1; });
-    const top = Object.entries(n).sort((a, b) => b[1] - a[1] || b[0] - a[0])[0];
-    return top ? Number(top[0]) : c;
+    // On retient donc le ciel médian des heures de jour.
+    const codes = hourly.weather_code.filter((k, i) => hourly.time[i].startsWith(daily.time[d]) && hourly.is_day?.[i] && Number.isFinite(k)).sort((a, b) => a - b);
+    return codes.length ? codes[codes.length >> 1] : c;
   });
 }
 
@@ -681,7 +680,13 @@ export class MeteoDomicile extends BaseElement {
     this._model = config.model || null;
     this._sensorKey = null;
     this._unfollow();
-    if (this._hass) { this._buildFrame(); this._start(true); }
+    if (this._hass) { this._defaultModel(); this._buildFrame(); this._start(true); }
+  }
+
+  _defaultModel() {
+    if (this._model === 'mf' && !this._official) this._model = null;
+    const { country } = this._hass.config;
+    this._model ||= this._official ? 'mf' : !country || country === 'FR' ? 'arome' : 'ecmwf';
   }
 
   static getStubConfig() { return {}; }
@@ -711,8 +716,7 @@ export class MeteoDomicile extends BaseElement {
     const first = !this._hass;
     this._hass = hass;
     if (first) {
-      if (this._model === 'mf' && !this._official) this._model = null;
-      if (!this._model) this._model = this._official ? 'mf' : !hass.config.country || hass.config.country === 'FR' ? 'arome' : 'ecmwf';
+      this._defaultModel();
       this._buildFrame();
       if (this.isConnected) this._start();
     }
@@ -876,11 +880,11 @@ export class MeteoDomicile extends BaseElement {
       const b = points[i + 1];
       const steps = b ? Math.round((b.ms - a.ms) / 36e5) : 1;
       for (let k = 0; k < Math.max(steps, 1); k++) {
-        // Au-delà de 2 jours le pas passe à 3 h puis 6 h : seule la température se prête à l'interpolation.
+        // Au-delà de 2 jours le pas passe à 3 h puis 6 h : la température s'interpole, le ciel est celui du point le plus proche.
         const near = steps <= 1;
         const w = near ? 0 : k / steps;
         const blend = (key) => (a[key] === null ? null : near ? a[key] : b[key] === null ? null : a[key] + (b[key] - a[key]) * w);
-        found.set(localHour(tz, new Date(a.ms + k * 36e5)), { temp: blend('temp'), feels: blend('feels'), code: near && (a.rain !== null || a.live) ? a.code : null, rain: near ? a.rain : null, hum: near ? a.hum : null });
+        found.set(localHour(tz, new Date(a.ms + k * 36e5)), { temp: blend('temp'), feels: blend('feels'), code: (near || w < 0.5 ? a : b).code, rain: near ? a.rain : null, hum: near ? a.hum : null });
       }
     });
     const hourly = { ...base.hourly };
@@ -893,7 +897,9 @@ export class MeteoDomicile extends BaseElement {
       hourly.apparent_temperature[i] = q.feels ?? q.temp + gap;
       if (q.hum !== null) hourly.relative_humidity_2m[i] = q.hum;
       // « partlycloudy » couvre aussi le ciel voilé : les couches nuageuses tranchent.
-      if (q.code !== null) hourly.weather_code[i] = q.code === 2 && hourly.weather_code[i] === VEIL ? VEIL : q.code;
+      // Sans pluie officielle à l'heure, une pluie prévue par les modèles garde son symbole.
+      const wet = q.rain === null && (hourly.precipitation[i] || 0) >= 0.1 && WET.includes(sky(hourly.weather_code[i]).kind);
+      if (q.code !== null && !wet) hourly.weather_code[i] = q.code === 2 && hourly.weather_code[i] === VEIL ? VEIL : q.code;
       if (q.rain !== null) hourly.precipitation[i] = q.rain;
     });
     const days = new Map((this._forecast.daily || []).map((f) => [f.datetime.slice(0, 10), f]));
